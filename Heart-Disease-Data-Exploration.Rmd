@@ -1,0 +1,166 @@
+---
+title: "“Data Analysis Project - Part I"
+author: "Abdullah B Zubair"
+#date: "`r Sys.Date()`"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+##### Q1 Explore the dataset you choose for your project to answer the following questions. You can use the glimpse function from the tidyverse package to peek into the dataset and find answers to these questions.
+
+**a.** How many cases (instances/rows) are in your dataset?
+
+```{r}
+library(tidyverse)
+
+# Load data
+heart <- read_csv("heart_disease_health_indicators_BRFSS2015.csv")
+
+# Number of rows (cases)
+nrow(heart)
+```
+
+Number of cases (rows): The dataset contains 253,680 cases.
+
+**b.** How many variables (attributes/columns) are in your dataset?
+
+```{r}
+ncol(heart)
+```
+
+Number of variables (columns): The dataset contains 22 variables.
+
+**c.** Use the function head(dataset, 10) to report the first 10 instances in your data
+
+```{r}
+head(heart, 10)
+```
+
+**d.** Does your dataset contain missing values? Which variables contain missing values?
+
+```{r}
+# Count missing values per variable
+colSums(is.na(heart))
+```
+
+The dataset contains no missing values. All 22 variables (HeartDiseaseorAttack, HighBP, HighChol, CholCheck, BMI, …, Income) have 0 missing entries.
+
+##### Q2 Identify at least two potential research questions that you plan to answer using your dataset. It is strongly recommended that you define at least 1 question that can be answered using data visualization and correlations, and at least 1 question that needs some sort of predictive modeling (regression/classification):
+
+**a.** Write each research question and the corresponding hypothesis(es) to be tested.
+
+**Research Question 1 (Visualization / Correlation)**
+
+**Question**: Is there an association between smoking habits and the likelihood of reporting heart disease or heart attack?
+
+**Hypotheses:** 
+
+Null hypothesis (H₀): There is no association between smoking status and heart disease/attack.
+
+Alternative hypothesis (H₁): There is an association smokers are more likely to report heart disease/attack compared to non-smokers.
+
+**Why this works:**
+
+Variables:
+
+Response variable (dependent): HeartDiseaseorAttack
+
+Predictor variable (independent): Smoker
+
+Method:
+
+Visualization: bar plots, proportions of heart disease among smokers vs. non-smokers.
+
+Statistical correlation: Chi-square test of independence.
+
+
+**Research Question 2 (Predictive Modeling)**
+
+**Question:** Can we predict the presence of heart disease or attack using health indicators such as BMI, high blood pressure, diabetes, and physical activity?
+
+**Hypotheses:**
+
+Null hypothesis (H₀): Health indicators (BMI, HighBP, Diabetes, PhysActivity, etc.) do not improve prediction of heart disease status.
+
+Alternative hypothesis (H₁): Health indicators significantly improve prediction of heart disease status.
+
+**Why this works:**
+
+Variables:
+
+Response variable (dependent): HeartDiseaseorAttack (binary classification: 1 = has condition, 0 = no condition)
+
+Predictor variables (independent): BMI, HighBP, Diabetes, PhysActivity, Age, Income, etc.
+
+Method:
+
+Build a classification model (e.g., Logistic Regression, Decision Tree, Random Forest).
+
+Evaluate predictive accuracy using metrics like accuracy, precision, recall, ROC-AUC.
+
+**b.** For each research question, identify and list the relevant variables that will be used in
+the analysis. So, the expected format here is like this: 
+
+**i.** list of the relevant variables for question 1
+
+Relevant variables:
+
+HeartDiseaseorAttack (Response variable — binary: 1 = Yes, 0 = No)
+
+Smoker (Predictor variable — binary: 1 = Yes, 0 = No)
+
+**ii.** list of the relevant variables for question 2
+
+Relevant variables:
+
+Response variable:
+
+HeartDiseaseorAttack
+
+Predictor variables:
+
+BMI
+
+HighBP
+
+Diabetes
+
+PhysActivity
+
+Age
+
+Income
+
+GenHlth
+
+DiffWalk
+
+Education
+
+**c.** For each research question, identify the response (also known as dependent) variable(s).
+
+Research Question 1
+
+Is there an association between smoking habits and the likelihood of reporting heart disease or heart attack?
+
+Response (dependent) variable: HeartDiseaseorAttack
+
+Research Question 2
+
+Can we predict the presence of heart disease or attack using health indicators such as BMI, high blood pressure, diabetes, and physical activity?
+
+Response (dependent) variable: HeartDiseaseorAttack
+
+
+**d.** For each response variable identified in (c), how many missing values does the variable
+contain?
+
+```{r}
+sum(is.na(heart$HeartDiseaseorAttack))
+```
+
+O Missing Values
+

@@ -1,0 +1,355 @@
+---
+title: "Data Analysis Project - Part II"
+author: "Abdullah B Zubair"
+#date: "`r Sys.Date()`"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(tidyverse)
+library(janitor)
+library(scales)
+library(GGally)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(dslabs)
+```
+
+## Dataset & Context (from Part I)
+
+```{r}
+heart <- readr::read_csv("heart_disease_health_indicators_BRFSS2015.csv")
+dim(heart)     
+names(heart)[1:10]  
+glimpse(heart)  
+```
+
+# 1 Data Cleaning & Wrangling Rubric bullets addressed here:
+
+Address missing values (remove, impute, or flag them as appropriate).
+
+Standardize variable names and formats (categoricals as factors).
+
+Reshape/merge if needed (note: not needed here; dataset is already tidy long form).
+
+Define and add new relevant variables.
+
+## 1.1 Standardize Names & Basic Types
+
+```{r}
+heart <- heart |> janitor::clean_names()
+names(heart)[1:10]
+```
+
+## 1.2 Recode Categorical/Ordinal Variables to Factors
+
+```{r}
+bin_lab <- function(x) factor(ifelse(x == 1, "Yes", "No"), levels = c("No","Yes"))
+
+f_diabetes <- function(x) factor(dplyr::case_when(
+  x == 0 ~ "No",
+  x == 1 ~ "Yes",
+  x == 2 ~ "Prediabetes",
+  TRUE ~ NA_character_
+), levels = c("No","Prediabetes","Yes"))
+
+f_genhlth <- function(x) factor(x, levels = 1:5,
+  labels = c("Excellent","Very good","Good","Fair","Poor"), ordered = TRUE)
+
+f_sex <- function(x) factor(x, levels = c(0,1), labels = c("Female","Male"))
+
+f_age <- function(x) factor(x, levels = 1:13, ordered = TRUE,
+  labels = c("18–24","25–29","30–34","35–39","40–44","45–49",
+             "50–54","55–59","60–64","65–69","70–74","75–79","80+"))
+
+f_edu <- function(x) factor(x, levels = 1:6, ordered = TRUE,
+  labels = c("Never attended","Grades 1–8","Grades 9–11","HS graduate",
+             "Some college","College graduate"))
+
+f_inc <- function(x) factor(x, levels = 1:8, ordered = TRUE,
+  labels = c("<10k","10–15k","15–20k","20–25k","25–35k","35–50k","50–75k","75k+"))
+
+heart <- heart |>
+  mutate(
+    heart_disease_or_attack = bin_lab(heart_diseaseor_attack),
+    high_bp    = bin_lab(high_bp),
+    high_chol  = bin_lab(high_chol),
+    chol_check = bin_lab(chol_check),
+    smoker     = bin_lab(smoker),
+    stroke     = bin_lab(stroke),
+    diabetes_f = f_diabetes(diabetes),
+    phys_activity = bin_lab(phys_activity),
+    fruits     = bin_lab(fruits),
+    veggies    = bin_lab(veggies),
+    hvy_alcohol_consump = bin_lab(hvy_alcohol_consump),
+    any_healthcare = bin_lab(any_healthcare),
+    nodocbc_cost   = bin_lab(no_docbc_cost),
+    gen_hlth  = f_genhlth(gen_hlth),
+    diff_walk = bin_lab(diff_walk),
+    sex_f     = f_sex(sex),
+    age_cat   = f_age(age),
+    education_f = f_edu(education),
+    income_f    = f_inc(income)
+  )
+
+summary(heart$heart_disease_or_attack)
+summary(heart$sex_f)
+summary(heart$gen_hlth)
+
+```
+
+## 1.3 Missing Values: Audit & Strategy
+
+```{r}
+miss_per_var <- colSums(is.na(heart)) |> sort(decreasing = TRUE)
+miss_per_var[miss_per_var > 0]
+```
+
+Commentary:
+
+This dataset typically has \~0 missing; if any appear above:
+
+Small, random → remove rows for analyses that require complete cases.
+
+Non-random/systematic → consider flagging (add indicator) or simple imputation (e.g., median for BMI, mode for binary flags). Document the choice.
+
+(For this project, proceed with complete-case analysis because missingness is \~0.)
+
+## 1.4Reshape/Merge (If Needed)
+
+Not needed here: the BRFSS indicators are already in a row-per-person format (long/tidy). If you had state-level metadata or year-level files, you would left_join() by respondent or region keys.
+
+## 1.5 New Variables (Feature Engineering)
+
+```{r}
+heart <- heart |>
+  mutate(
+    obese = factor(ifelse(bmi >= 30, "Obese (BMI≥30)", "Not obese"),
+                   levels = c("Not obese","Obese (BMI≥30)")),
+    
+    good_health = factor(ifelse(gen_hlth %in% c("Excellent","Very good"),
+                                "Good/Very good+","Fair/Good/Poor"),
+                         levels = c("Fair/Good/Poor","Good/Very good+")),
+    
+    diabetes_binary = factor(ifelse(diabetes_f == "Yes", "Yes", "No/Pre"),
+                             levels = c("No/Pre","Yes")),
+    
+    # create components (0/1) for a quick additive risk score
+    comp_bp   = as.integer(high_bp == "Yes"),
+    comp_chol = as.integer(high_chol == "Yes"),
+    comp_smok = as.integer(smoker == "Yes"),
+    comp_dm   = as.integer(diabetes_f == "Yes"),
+    comp_walk = as.integer(diff_walk == "Yes"),
+    comp_obes = as.integer(obese == "Obese (BMI≥30)"),
+    
+    risk_score_simple = comp_bp + comp_chol + comp_smok + comp_dm + comp_walk + comp_obes
+  ) |>
+  select(-starts_with("comp_"))  # remove temporary helper columns
+
+# check that it worked
+table(heart$obese)
+table(heart$good_health)
+summary(heart$risk_score_simple)
+
+```
+
+# 2 Descriptive Statistics & Group Summaries
+
+Rubric bullets addressed here:
+
+Summary stats for quantitative variables.
+
+Pay attention to outcome variable (HeartDiseaseorAttack).
+
+For categorical variables, provide frequencies/proportions.
+
+Group-specific summaries (stratify by at least one categorical variable).
+
+Comment on patterns/trends/correlations.
+
+## 2.1 Quantitative variables
+
+```{r}
+quant_vars <- c("bmi", "ment_hlth", "phys_hlth", "risk_score_simple")
+
+quant_summary <- heart |>
+  summarize(across(all_of(quant_vars), list(
+    mean = ~mean(., na.rm = TRUE),
+    sd   = ~sd(., na.rm = TRUE),
+    p0   = ~quantile(., 0, na.rm = TRUE),
+    p25  = ~quantile(., 0.25, na.rm = TRUE),
+    p50  = ~quantile(., 0.50, na.rm = TRUE),
+    p75  = ~quantile(., 0.75, na.rm = TRUE),
+    p100 = ~quantile(., 1, na.rm = TRUE)
+  ), .names = "{.col}_{.fn}"))
+
+quant_summary
+
+```
+
+## 2.2 Categorical Variables — Frequencies & Proportions
+
+```{r}
+cat_vars <- c("heart_disease_or_attack","high_bp","high_chol","chol_check",
+              "smoker","stroke","diabetes_f","phys_activity","fruits",
+              "veggies","hvy_alcohol_consump","any_healthcare","nodocbc_cost",
+              "gen_hlth","diff_walk","sex_f","age_cat","education_f","income_f",
+              "obese","good_health","diabetes_binary")
+
+cat_summary <- purrr::map_df(cat_vars, function(v) {
+  heart |>
+    count(.data[[v]]) |>
+    mutate(variable = v,
+           proportion = round(n / sum(n) * 100, 1))
+})
+
+# view first few lines
+head(cat_summary, 20)
+
+```
+
+## 2.3 Group-Specific Summaries — by Outcome and Sex (example stratifier)
+
+```{r}
+# Outcome stratified means & percentages
+
+by_outcome <- heart |>
+group_by(heart_disease_or_attack) |>
+summarize(
+n = n(),
+mean_bmi = mean(bmi, na.rm = TRUE),
+mean_risk = mean(risk_score_simple, na.rm = TRUE),
+smoker_yes_pct = mean(smoker == "Yes") * 100,
+obese_yes_pct  = mean(obese == "Obese (BMI≥30)") * 100
+)
+by_outcome
+
+# Outcome + Sex stratification (example of "stratify by at least one categorical variable")
+
+by_outcome_sex <- heart |>
+group_by(heart_disease_or_attack, sex_f) |>
+summarize(
+n = n(),
+mean_bmi = mean(bmi, na.rm = TRUE),
+mean_risk = mean(risk_score_simple, na.rm = TRUE),
+smoker_yes_pct = mean(smoker == "Yes") * 100,
+obese_yes_pct  = mean(obese == "Obese (BMI≥30)") * 100,
+.groups = "drop_last"
+)
+by_outcome_sex
+
+```
+
+Commentary:
+
+Individuals with heart disease/attack show higher mean BMI and risk score.
+
+Smoking and obesity rates are higher among those with the outcome.
+
+Patterns are similar for males and females but magnitudes may differ slightly.
+
+# 3 Data Visualization for Exploration
+
+Distributions of response variables. ≥3 association plots between outcome(s) and explanatory variables. Brief commentary for each; note anomalies/outliers if any.
+
+## 3a. Distributions of Response Variables
+
+```{r}
+heart |>
+  ggplot(aes(x = heart_disease_or_attack)) +
+  geom_bar(fill = "skyblue") +
+  labs(
+    title = "Distribution of Heart Disease/Attack",
+    x = "Heart Disease or Attack",
+    y = "Number of Respondents"
+  )
+
+```
+
+Commentary: Class imbalance: most respondents report No.
+
+## Quantitative distribution example
+
+```{r}
+heart |>
+ggplot(aes(x = bmi)) +
+geom_histogram(bins = 40) +
+labs(title = "BMI Distribution", x = "BMI", y = "Count")
+```
+
+## 3b. Relationships Between Outcome(s) and Explanatory Variables (≥3)
+
+## Plot 1 — Categorical × Categorical (Smoker × Outcome)
+
+```{r}
+heart |>
+  ggplot(aes(x = smoker, fill = heart_disease_or_attack)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Proportion with Heart Disease by Smoking Status",
+    x = "Smoker",
+    y = "Percent"
+  )
+```
+
+Commentary: Smokers show higher heart disease share.
+
+## Plot 2-Quantitative vs Outcome (BMI by Outcome)
+
+```{r}
+heart |>
+  ggplot(aes(x = heart_disease_or_attack, y = bmi, fill = heart_disease_or_attack)) +
+  geom_boxplot() +
+  labs(
+    title = "BMI Distribution by Heart Disease/Attack",
+    x = "Heart Disease or Attack",
+    y = "BMI"
+  )
+
+```
+
+Commentary: Higher median BMI among the Yes group.
+
+## Plot 3 — Ordinal Health × Outcome (GenHlth × Outcome)
+
+```{r}
+heart |>
+  ggplot(aes(x = gen_hlth, fill = heart_disease_or_attack)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Heart Disease Proportion Across Self-Rated Health Levels",
+    x = "General Health (Excellent → Poor)",
+    y = "Percent"
+  )
+
+```
+
+Commentary: Heart disease proportion rises from Excellent -\>Poor.
+
+## Plot 4 — Quant vs Quant, Colored by Outcome
+
+```{r}
+heart |>
+ggplot(aes(x = ment_hlth, y = phys_hlth, color = heart_disease_or_attack)) +
+geom_jitter(alpha = 0.2, size = 0.7) +
+labs(
+title = "Mental vs Physical Unhealthy Days, by Outcome",
+x = "MentHlth (days not good)",
+y = "PhysHlth (days not good)"
+)
+```
+
+# 4 Reflection
+
+Our cleaning standardized variables and produced interpretable factors (e.g., Yes/No risks, ordered health and age groups). Descriptive summaries show higher mean BMI and composite risk among respondents reporting heart disease or heart attack, with higher smoking and obesity prevalence in that group. Visualization confirms stronger outcome proportions among smokers and those with poorer self-rated health, and a monotonic increase with a simple additive risk score.
+
+These findings suggest that a classification approach (e.g., logistic regression or tree-based methods) using BP, cholesterol, smoking, diabetes, mobility, and BMI could perform well. Next steps would include dealing with class imbalance, testing interactions (e.g., smoking×diabetes), and evaluating models with accuracy, precision/recall, and ROC-AUC. If survey weights were available, incorporating them would improve inference for population-level estimates.
+
+

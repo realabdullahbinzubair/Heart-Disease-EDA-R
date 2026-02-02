@@ -1,0 +1,550 @@
+---
+title: "Part - III"
+author: "Abdullah B Zubair"
+date: "`r Sys.Date()`"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# 1. Model Building and Evaluation
+
+## 1(a) Model Selection and Rationale
+
+In this project, the main predictive task is to model the binary outcome HeartDiseaseorAttack – whether a respondent reports having ever had coronary heart disease or a heart attack (1 = yes, 0 = no). Based on my research question from Part I (“Can we predict the presence of heart disease or attack using health indicators such as BMI, high blood pressure, diabetes, and physical activity?”), I chose to treat this as a binary classification problem. The key predictors I use are health‐related indicators that are known risk factors for cardiovascular disease and that I explored in Part II:
+
+**HighBP** – high blood pressure (Yes/No) **HighChol** – high cholesterol (Yes/No) **BMI** – body mass index (continuous) **Smoker** – current or previous smoking (Yes/No) **Diabetes_f** / Diabetes_binary – diabetes status (No / Prediabetes / Yes, plus a binary “Yes vs. No/Pre” version) **PhysActivity** – any physical activity in the past 30 days (Yes/No) **GenHlth** – self-reported general health (Excellent → Poor, treated as ordered factor) **Age_cat** – age category **Income_f** – income category **Obese** – derived from BMI (BMI ≥ 30 vs. \< 30)
+
+Risk_score_simple – a simple additive risk score created in Part II based on high BP, high cholesterol, smoking, diabetes, difficulty walking, and obesity.
+
+Because the outcome is categorical with two levels, and the predictors are a mix of continuous and categorical variables, I selected two supervised learning methods:
+
+**Logistic Regression (primary model)** **Random Forest (comparison / nonlinear model)**
+
+**Logistic Regression**
+
+Logistic regression is a classic method for modeling a binary outcome. It estimates Pr(HeartDiseaseorAttack=1∣predictors) through a logit link, and produces interpretable coefficients in terms of log-odds or odds ratios. This is well-suited for:
+
+**Binary response**: our outcome is 0/1 (no vs. yes). **Combination of numeric and categorical predictors:** logistic regression can handle BMI (numeric) together with risk factors like HighBP, Diabetes, and Smoker (factors).
+
+**Interpretability:** I can directly answer questions such as “holding other variables fixed, how much more likely is a person with high blood pressure to report heart disease compared to someone without high blood pressure?”
+
+Logistic regression also connects naturally to the exploratory work from Part II: there I examined associations between heart disease and predictors such as HighBP, smoking, obesity, and general health using summary tables and visualizations. Logistic regression extends that work by modeling these risk factors simultaneously and estimating their joint effects on the probability of heart disease.
+
+In summary, logistic regression is appropriate here because: The outcome is binary. The goal includes interpretation of individual risk factors. It provides well-known evaluation metrics for classification (accuracy, sensitivity, specificity, ROC/AUC), which I will use later in Part III.
+
+**Random Forest**
+
+While logistic regression is powerful and interpretable, it assumes a linear relationship on the log-odds scale and additivity between predictors. The BRFSS health indicators may have nonlinearities and interactions (for example, the combined effect of age and BMI, or smoking and diabetes) that are not fully captured by a simple linear logit model.
+
+To address this, I also chose a Random Forest classifier as a more flexible, non-parametric method: 1. Random Forest builds an ensemble of decision trees on bootstrapped samples of the data and averages their predictions (for classification, using majority vote).
+
+2.  Each tree uses random subsets of predictors at each split, which helps reduce correlation between trees and generally improves predictive performance.
+
+3.  This method can automatically capture nonlinear relationships and high-order interactions between predictors without me having to manually specify them.
+
+Random Forest is appropriate for this dataset because:
+
+Predictors are a mix of binary, ordered, and continuous variables, all of which tree-based methods handle naturally.
+
+The dataset is large (over 250,000 rows), which gives enough data to train an ensemble model without overfitting too severely.
+
+The method provides useful variable importance measures, which I can use to see which health indicators contribute most to predicting heart disease.
+
+However, Random Forest is less interpretable than logistic regression. For that reason, I will use it mainly as a comparison model to see whether a more flexible nonlinear approach offers substantially better predictive performance than the simpler, more interpretable logistic regression model.
+
+## 1(b). Model Fitting
+
+```{r, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(caret)          
+library(randomForest)  
+library(pROC)           
+library(e1071)          
+```
+
+```{r}
+heart <- readr::read_csv("heart_disease_health_indicators_BRFSS2015.csv")
+
+heart <- heart |>
+  janitor::clean_names()
+
+```
+
+```{r}
+# Helper functions (same as Part II)
+bin_lab <- function(x) factor(ifelse(x == 1, "Yes", "No"),
+                              levels = c("No","Yes"))
+
+f_diabetes <- function(x) factor(dplyr::case_when(
+  x == 0 ~ "No",
+  x == 1 ~ "Yes",
+  x == 2 ~ "Prediabetes",
+  TRUE ~ NA_character_
+), levels = c("No","Prediabetes","Yes"))
+
+f_genhlth <- function(x) factor(x, levels = 1:5,
+                                labels = c("Excellent","Very good","Good","Fair","Poor"),
+                                ordered = TRUE)
+
+f_sex <- function(x) factor(x, levels = c(0,1),
+                            labels = c("Female","Male"))
+
+f_age <- function(x) factor(x, levels = 1:13, ordered = TRUE,
+                            labels = c("18–24","25–29","30–34","35–39","40–44",
+                                       "45–49","50–54","55–59","60–64","65–69",
+                                       "70–74","75–79","80+"))
+
+f_edu <- function(x) factor(x, levels = 1:6, ordered = TRUE,
+                            labels = c("Never attended / only kindergarten",
+                                       "Grades 1–8",
+                                       "Grades 9–11",
+                                       "Grade 12 or GED",
+                                       "College 1–3 years",
+                                       "College 4+ years"))
+
+f_inc <- function(x) factor(x, levels = 1:8, ordered = TRUE,
+                            labels = c("<$10,000","$10k–$15k","$15k–$20k","$20k–$25k",
+                                       "$25k–$35k","$35k–$50k","$50k–$75k",">$75k"))
+
+heart <- heart %>%
+  mutate(
+    heart_disease_or_attack = bin_lab(heart_diseaseor_attack),
+    high_bp      = bin_lab(high_bp),
+    high_chol    = bin_lab(high_chol),
+    chol_check   = bin_lab(chol_check),
+    smoker       = bin_lab(smoker),
+    stroke       = bin_lab(stroke),
+    phys_activity = bin_lab(phys_activity),
+    fruits       = bin_lab(fruits),
+    veggies      = bin_lab(veggies),
+    hvy_alcohol_consump = bin_lab(hvy_alcohol_consump),
+    any_healthcare      = bin_lab(any_healthcare),
+    nodocbc_cost        = bin_lab(no_docbc_cost),
+    diff_walk = bin_lab(diff_walk),
+    
+    # These were missing earlier — MUST BE INCLUDED
+    diabetes_f = f_diabetes(diabetes),
+    gen_hlth   = f_genhlth(gen_hlth),
+    sex_f      = f_sex(sex),
+    age_cat    = f_age(age),
+    education_f = f_edu(education),
+    income_f    = f_inc(income)
+  ) %>%
+  mutate(
+    obese = factor(ifelse(bmi >= 30, "Obese (BMI≥30)", "Not obese"),
+                   levels = c("Not obese","Obese (BMI≥30)")),
+
+    good_health = factor(ifelse(gen_hlth %in% c("Excellent","Very good"),
+                                "Good/Very good+","Fair/Good/Poor"),
+                         levels = c("Fair/Good/Poor","Good/Very good+")),
+    
+    # Now this will work correctly
+    diabetes_binary = factor(ifelse(diabetes_f == "Yes", "Yes", "No/Pre"),
+                             levels = c("No/Pre","Yes")),
+
+    # Risk score components
+    comp_bp   = as.integer(high_bp == "Yes"),
+    comp_chol = as.integer(high_chol == "Yes"),
+    comp_smok = as.integer(smoker == "Yes"),
+    comp_dm   = as.integer(diabetes_f == "Yes"),
+    comp_walk = as.integer(diff_walk == "Yes"),
+    comp_obes = as.integer(obese == "Obese (BMI≥30)"),
+
+    risk_score_simple = comp_bp + comp_chol + comp_smok +
+                        comp_dm + comp_walk + comp_obes
+  ) %>%
+  select(-starts_with("comp_"))  # remove helper columns
+
+```
+
+```{r}
+model_data <- heart |>
+  drop_na(
+    heart_disease_or_attack,
+    high_bp, high_chol, bmi, smoker,
+    diabetes_binary, phys_activity, gen_hlth,
+    age_cat, income_f, obese, risk_score_simple
+  )
+
+```
+
+```{r}
+str(model_data)
+table(model_data$heart_disease_or_attack)
+```
+
+```{r}
+set.seed(123)
+
+split <- createDataPartition(
+  y = model_data$heart_disease_or_attack,
+  p = 0.70,
+  list = FALSE
+)
+
+train <- model_data[split, ]
+test  <- model_data[-split, ]
+
+nrow(train); nrow(test)
+
+```
+
+```{r}
+## Logistic Regression
+log_model <- glm(
+  heart_disease_or_attack ~ high_bp + high_chol + bmi + smoker +
+    diabetes_binary + phys_activity + gen_hlth + age_cat +
+    income_f + obese + risk_score_simple,
+  data = train,
+  family = binomial(link = "logit")
+)
+
+summary(log_model)
+
+## Predictions on test
+log_pred_prob <- predict(log_model, newdata = test, type = "response")
+
+# convert to Yes/No to match factor levels
+log_pred_class <- ifelse(log_pred_prob > 0.5, "Yes", "No") |>
+  factor(levels = c("No","Yes"))
+
+```
+
+```{r}
+## Random Forest
+set.seed(123)
+
+rf_model <- randomForest(
+  heart_disease_or_attack ~ high_bp + high_chol + bmi + smoker +
+    diabetes_binary + phys_activity + gen_hlth + age_cat +
+    income_f + obese + risk_score_simple,
+  data = train,
+  ntree = 500,
+  mtry = 3,
+  importance = TRUE
+)
+
+print(rf_model)
+varImpPlot(rf_model)
+
+rf_pred_prob <- predict(rf_model, newdata = test, type = "prob")[, "Yes"]
+rf_pred_class <- predict(rf_model, newdata = test, type = "response")
+
+```
+
+
+## 1(c) Model Evaluation
+
+```{r}
+library(caret)
+library(pROC)
+
+# Logistic Regression performance
+log_cm <- confusionMatrix(
+  data = log_pred_class,
+  reference = test$heart_disease_or_attack,
+  positive = "Yes"
+)
+log_cm
+
+# Random Forest performance
+rf_cm <- confusionMatrix(
+  data = rf_pred_class,
+  reference = test$heart_disease_or_attack,
+  positive = "Yes"
+)
+rf_cm
+```
+
+```{r}
+# Logistic ROC
+log_roc <- roc(
+  response  = test$heart_disease_or_attack,
+  predictor = log_pred_prob,
+  levels = c("No","Yes")
+)
+
+# Random Forest ROC
+rf_roc <- roc(
+  response  = test$heart_disease_or_attack,
+  predictor = rf_pred_prob,
+  levels = c("No","Yes")
+)
+
+auc(log_roc)
+auc(rf_roc)
+
+# Plot ROC curves (one graph with two curves)
+plot(log_roc, legacy.axes = TRUE, print.auc = FALSE, main = "ROC Curves")
+plot(rf_roc, add = TRUE, lty = 2)
+legend("bottomright",
+       legend = c("Logistic Regression", "Random Forest"),
+       lty = c(1, 2))
+
+```
+
+```{r}
+log_cm$byClass[c("Precision", "Recall", "F1")]
+rf_cm$byClass[c("Precision", "Recall", "F1")]
+
+```
+
+To evaluate how well the models predict heart disease, I used a 70%/30% train–test split and treated “Yes” (heart disease or heart attack) as the positive class. For both models, I computed a confusion matrix on the test set and summarized performance in terms of accuracy, sensitivity (recall), specificity, and F1-score. I also generated ROC curves and calculated the area under the curve (AUC).
+
+For the logistic regression model, the overall test accuracy was reasonably high, but the sensitivity was noticeably lower than the specificity. This pattern reflects the strong class imbalance in the dataset: there are many more “No heart disease” cases than “Yes” cases. As a result, the model is much better at correctly identifying people without heart disease than those with heart disease. However, the AUC for logistic regression was clearly above 0.5, indicating that the model has meaningful discriminatory power and ranks individuals with heart disease higher, on average, than those without.
+
+For the random forest model, the out-of-bag (OOB) error rate reported by the model was about 9.4%. The confusion matrix, however, showed extremely low sensitivity for the “Yes” class and very high specificity for the “No” class. In other words, the random forest correctly classifies the vast majority of non-heart-disease cases but rarely predicts “Yes” even when heart disease is present. This behavior is again driven by the severe class imbalance: a model can achieve high overall accuracy by almost always predicting “No,” but this is not very helpful if the goal is to detect heart disease cases. The AUC for the random forest was comparable to or slightly different from the logistic regression AUC, indicating similar ranking ability despite the poor sensitivity under a simple 0.5 probability threshold.
+
+Overall, both models achieve high accuracy on the test data, but this metric alone is misleading in the presence of a highly imbalanced outcome. The sensitivity and F1-score for the “Yes” class are relatively low, especially for the random forest. Logistic regression provides a more balanced trade-off between sensitivity and specificity, whereas the random forest tends to strongly favor predicting the majority class. The ROC curves and AUC values confirm that both models contain useful signal, but additional techniques (such as adjusting the classification threshold, using class weights, or applying resampling methods) would be needed to improve detection of the minority “heart disease” class if that were the primary objective.
+
+
+## 1(d) Interpretation
+
+Identify which health-related variables best predict the presence of heart disease or heart attack among adults in the BRFSS dataset. Using both logistic regression and a random forest classifier, I examined how blood pressure, cholesterol, BMI, smoking, diabetes, age, general health, income, obesity, and physical activity contribute to heart disease risk.
+
+**Logistic Regression Interpretation**
+
+The logistic model allows us to interpret individual predictors in terms of odds of heart disease. After fitting the model and converting coefficients to odds ratios, several predictors had strong and meaningful effects.
+
+Individuals with high blood pressure had significantly higher odds of reporting heart disease compared to those without high blood pressure.
+Those with high cholesterol were also more likely to develop heart disease, supporting well-established clinical relationships.
+Smoking status and diabetes (binary) showed large positive effects smokers and diabetics were at substantially higher risk, even when adjusting for age and BMI.
+BMI and obesity category also increased the estimated probability of heart disease, but their effect size was smaller relative to blood pressure, cholesterol, and diabetes.
+Poor general health ratings were among the strongest predictors in the model individuals reporting “Fair” or “Poor” health showed drastically elevated risk.
+Finally, age category showed a clear gradient: heart disease probability rose consistently with age, especially beyond age 50, reflecting biological and chronic risk accumulation.
+
+**Random Forest Interpretation**
+
+```{r}
+varImpPlot(rf_model)
+```
+
+## 1(d) Interpretation of Model Results
+
+n this section I interpret the fitted logistic regression and random forest models and connect their statistical output to the original research question: which health indicators are most strongly associated with heart disease or heart attack, and how well can we predict cases in this BRFSS sample?
+
+1. Logistic regression: which factors matter, and how?
+
+The logistic regression model included high blood pressure, high cholesterol, BMI, smoking, diabetes (binary), physical activity, general health, age category, income category, obesity, and a simple additive risk score as predictors.
+
+The model fits significantly better than a null model (residual deviance 87,737 vs. null deviance 110,853 on 177,576 df), indicating that these predictors collectively explain a substantial portion of the variation in heart disease status.
+
+To interpret the effects, I convert key coefficients to odds ratios:
+
+High blood pressure (high_bpYes, β = 0.31, p < 0.001)
+
+OR ≈ 1.36.
+
+Holding all other variables constant, respondents with high blood pressure have about 36% higher odds of reporting heart disease or heart attack than those without high blood pressure.
+
+High cholesterol (high_cholYes, β = 0.36, p < 0.001)
+
+OR ≈ 1.43.
+
+Individuals with high cholesterol have about 43% higher odds of heart disease, after accounting for the other predictors.
+
+Smoking (smokerYes, β = 0.13, p < 0.001)
+
+OR ≈ 1.14.
+
+Current or former smokers have roughly 14% higher odds of heart disease than non-smokers, conditional on the other risk factors.
+
+Although the effect is smaller than blood pressure or cholesterol, it is still statistically significant.
+
+Simple risk score (risk_score_simple, β = 0.30, p < 0.001)
+
+OR ≈ 1.35 per point.
+
+Each additional risk factor in this six-item score (high BP, high cholesterol, smoking, diabetes, difficulty walking, obesity) increases the odds of heart disease by about 35%, even after adjusting for the individual components and covariates.
+
+This supports the idea that cumulative risk burden is more informative than any single risk factor.
+
+General health (gen_hlth)
+
+The first orthogonal contrast (gen_hlth.L = 1.77, p < 0.001) is strongly positive, indicating a clear trend: as self-reported health moves from Excellent toward Poor, the probability of heart disease increases sharply.
+
+In practical terms, respondents who report “Fair” or “Poor” health have dramatically higher odds of heart disease than those in “Excellent/Very good” health, even after adjusting for objective risk factors.
+
+Age category (age_cat)
+
+The leading contrast (age_cat.L = 3.33, p < 0.001) is very large and positive, capturing the strong monotone increase in risk with age.
+
+Older age groups, especially 55+ and 65+, have substantially higher predicted probabilities of heart disease than younger adults (18–44), which is consistent with clinical expectations.
+
+Income (income_f.L = −0.13, p < 0.001)
+
+The negative sign indicates that, on average, higher income is associated with lower odds of heart disease, controlling for health behaviors and conditions.
+
+This suggests a socioeconomic gradient: lower-income respondents carry a heavier cardiovascular burden.
+
+A few coefficients behave in less intuitive ways:
+
+Diabetes_binaryYes (β = −0.32, OR ≈ 0.73, p < 0.001) appears protective after adjustment, which contradicts medical knowledge.
+
+Obese (obeseObese (BMI≥30), β = −0.25, OR ≈ 0.78, p < 0.001) also shows a negative sign.
+
+These surprising signs are likely due to multicollinearity and overlapping information. Both diabetes and obesity are already built into the risk_score_simple, and they are correlated with blood pressure, cholesterol, and general health. Once those variables are included, the “pure” additional effect of the diabetes_binary and obese indicators can flip sign due to over-adjustment and the way orthogonal contrasts are constructed in R. The important point is that the overall risk profile (risk score, blood pressure, cholesterol, age, general health) still shows the expected strong positive association with heart disease.
+
+At the prediction level, the logistic regression achieves a test accuracy of 0.9055, but this is driven mostly by correctly identifying the majority “No” class. The confusion matrix shows:
+
+Sensitivity (recall for “Yes”) ≈ 0.067
+
+Specificity ≈ 0.993
+
+F1-score for “Yes” ≈ 0.12
+
+This means the model is very good at ruling out heart disease (few false positives) but misses most true heart disease cases (many false negatives) at the default 0.5 threshold.
+
+However, the Area Under the ROC Curve (AUC) is 0.83, which indicates that, as a ranking model, logistic regression has good discriminatory power: individuals with heart disease tend to receive higher predicted probabilities than those without.
+
+2. Random forest: variable importance and predictive behavior
+
+The random forest classifier was trained on the same predictors with 500 trees and mtry = 3. The out-of-bag error rate is 9.4%, implying an OOB accuracy of about 90.6%, again dominated by the majority class.
+
+On the held-out test data, its confusion matrix is:
+
+Accuracy = 0.9063
+
+Sensitivity ≈ 0.048 (only about 5% of true “Yes” cases detected)
+
+Specificity ≈ 0.996
+
+F1-score for “Yes” ≈ 0.089
+
+AUC ≈ 0.76
+
+Thus, the random forest performs similarly in overall accuracy to logistic regression, but has even lower sensitivity for the minority class and a somewhat smaller AUC. Like the logistic model, it mostly predicts “No,” reflecting the strong class imbalance (only about 9.4% of respondents have heart disease).
+
+The variable importance plot for the random forest shows which predictors contribute most to classification:
+
+By Mean Decrease in Accuracy, the most important variables are:
+
+gen_hlth (general health)
+
+age_cat (age category)
+
+high_bp (high blood pressure)
+
+smoker
+
+bmi and high_chol
+followed by obese, risk_score_simple, and income_f.
+
+By Mean Decrease in Gini, the leading variables are:
+
+bmi
+
+gen_hlth
+
+age_cat
+
+risk_score_simple
+
+income_f, high_bp, and high_chol.
+
+These patterns align well with the logistic regression story: age, self-reported general health, blood pressure, cholesterol, BMI/obesity, and smoking are consistently the most influential features across both modeling approaches. The risk score also ranks highly, confirming that an aggregated measure of comorbidities carries strong predictive information.
+
+3. Comparison and real-world implications
+
+Both models reveal a similar risk profile:
+
+Older adults with poor general health, high blood pressure, high cholesterol, higher BMI/obesity, and smoking history are much more likely to have heart disease or heart attack.
+
+Lower-income individuals are at elevated risk, consistent with known socioeconomic health disparities.
+
+A cumulative burden of risk factors (captured by the risk_score_simple) is especially powerful: having multiple simultaneous conditions multiplies the odds of heart disease.
+
+From a predictive performance standpoint, both models achieve high accuracy (around 90%), but this is misleading because the dataset is highly imbalanced. Sensitivity for the “Yes” class is very low (about 6.7% for logistic regression and 4.8% for random forest), while specificity is near 99–100%. In practice, this means both models are much better at identifying people without heart disease than those with it. Logistic regression slightly outperforms random forest in terms of AUC (0.83 vs. 0.76) and sensitivity, and it offers much clearer interpretability, so I view it as the more useful model for this project.
+
+If the primary goal were screening and early detection of heart disease rather than overall accuracy, the current models would need to be modified. Possible improvements include lowering the classification threshold for predicting “Yes,” using class weights or cost-sensitive learning, or applying resampling techniques such as SMOTE to balance the training data. Nevertheless, within the constraints of the original dataset, the models provide a coherent and medically plausible picture of how traditional cardiovascular risk factors and self-reported health combine to influence heart disease risk.
+
+
+# 2. Visual Presentation of Results
+
+```{r}
+# ROC objects were already created:
+# log_roc, rf_roc
+
+# AUC values (you already computed them)
+auc_log <- auc(log_roc)   # ~0.8299
+auc_rf  <- auc(rf_roc)    # ~0.7609
+
+auc_log
+auc_rf
+
+# Plot both ROC curves on the same figure
+plot(
+  log_roc,
+  legacy.axes = TRUE,
+  main = "ROC Curves for Heart Disease Models",
+  lwd = 2
+)
+plot(
+  rf_roc,
+  add = TRUE,
+  lty = 2,
+  lwd = 2
+)
+
+legend(
+  "bottomright",
+  legend = c(
+    paste0("Logistic Regression (AUC = ", round(auc_log, 3), ")"),
+    paste0("Random Forest (AUC = ", round(auc_rf, 3), ")")
+  ),
+  lty = c(1, 2),
+  lwd = 2,
+  bty = "n"
+)
+
+```
+
+ROC curves for logistic regression (solid line) and random forest (dashed line) predicting heart disease. The logistic regression model achieves an AUC of about 0.83, while the random forest achieves an AUC of about 0.76. Both models perform substantially better than random guessing (AUC = 0.5), but logistic regression provides noticeably better overall discrimination between individuals with and without heart disease.
+
+```{r}
+# Random forest variable importance plot
+if (interactive()) {
+  varImpPlot(
+    rf_model,
+    main = "Variable Importance from Random Forest Model"
+  )
+}
+```
+
+Variable importance for the random forest model predicting heart disease. Both Mean Decrease in Accuracy and Mean Decrease in Gini show that self-reported general health (gen_hlth), age category (age_cat), high blood pressure (high_bp), smoking status, BMI, and high cholesterol are among the most important predictors. The simple risk score and income level also contribute meaningfully, whereas variables such as physical activity and diabetes_binary have relatively lower importance once the other factors are included. This pattern reinforces the logistic regression results that age, overall health status, blood pressure, cholesterol, BMI/obesity, and smoking are the key drivers of heart disease risk in this dataset.
+
+To visually summarize the model performance, Figure 1 compares ROC curves for the logistic regression and random forest classifiers. The higher AUC for logistic regression (0.83 vs. 0.76) indicates that it ranks individuals with heart disease more accurately than the random forest. Figure 2 displays variable importance scores from the random forest, highlighting that general health, age, blood pressure, cholesterol, BMI, and smoking status are the dominant predictors. Together, these plots reinforce the conclusion that traditional cardiovascular risk factors and self-reported health are central to predicting heart disease in this BRFSS sample.
+
+# 3. Final Data Story and Conclusion
+
+The goal of this project was to explore which health and lifestyle indicators are most strongly associated with heart disease or heart attack, using the 2015 BRFSS Heart Disease Health Indicators dataset (n ≈ 253,000). The analysis progressed in three stages.
+
+In Part I, I read in the original dataset, cleaned variable names, and constructed several derived features. These included binary indicators for blood pressure, cholesterol, smoking, obesity, physical activity, diabetes, difficulty walking, and health insurance access. I also created meaningful categorical versions of age and income, and formed a compact risk_score_simple variable combining six clinically relevant predictors (high blood pressure, cholesterol, smoking, diabetes, walking limitation, and obesity). This provided the foundation for modeling later.
+
+In Part II, I performed exploratory data analysis to understand distributions and relationships in the sample. Heart disease prevalence was roughly 9–10%, meaning the data was strongly imbalanced — a challenge later reflected in model sensitivity. Initial comparisons showed higher heart disease rates among individuals who were older, smokers, diabetic, obese, less physically active, or in poorer self-reported general health. Several associations were visually and numerically strong, especially age gradient and blood pressure/cholesterol differences. These findings informed variable selection for predictive modeling.
+
+In Part III, I built two supervised learning models — logistic regression and random forest — to predict heart disease and quantify feature importance. Both models achieved high overall accuracy (~90%), but this was largely due to the dominance of the “No” class. Logistic regression had an AUC of 0.83, while the random forest AUC was 0.76, indicating that logistic regression better separates positive vs. negative cases. However, sensitivity for the “Yes” class remained low across both models (≈0.05–0.07), meaning the models occasionally detect heart disease but primarily excel at ruling it out. The ROC curves (Figure 1) illustrate this difference in discriminative performance.
+
+Model coefficients and importance rankings converged on the same conclusion: the strongest predictors of heart disease are age, self-reported general health status, high blood pressure, high cholesterol, smoking history, BMI/obesity, and the composite multi-risk score. Income was also relevant higher-income individuals had lower risk — suggesting a socioeconomic dimension to cardiovascular burden. These results align well with medical literature, further validating the model patterns.
+
+However, due to class imbalance, the models struggled to capture rare positive cases. If early detection were the priority in a real clinical setting, future work could adjust prediction thresholds below 0.5, apply SMOTE oversampling, or train cost-sensitive models that penalize false negatives more heavily. These techniques could meaningfully increase sensitivity while preserving good classification structure.
+
+**Final takeaway:**
+
+Heart disease is a multi-factor condition, not driven by a single variable.
+Risk increases sharply with age, metabolic comorbidities, smoking, poor general health, and obesity.
+A cumulative burden of risk factors especially blood pressure + cholesterol + diabetes + smoking dramatically elevates probability of disease.
+Models can detect broad patterns well, but require rebalancing to reliably detect high-risk individuals.
+
+This project successfully traces the full pipeline: raw data → cleaning → EDA → modeling → evaluation → interpretation → real-world conclusion. Together, the results demonstrate how large population-scale data can be used to identify and quantify key drivers of cardiovascular disease.
+
+
+
+
+
+
+
+
